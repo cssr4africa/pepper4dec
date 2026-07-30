@@ -191,6 +191,22 @@ def generate_launch_description():
             ],
         }],
     )
+    # Separate lifecycle manager for collision_monitor -- Nav2's own
+    # convention (see nav2_collision_monitor's example bringup), kept out of
+    # the navigation group above so a costmap/planner failure and a collision
+    # monitor failure don't take each other's bond down.
+    lifecycle_manager_collision_monitor = Node(
+        package='nav2_lifecycle_manager',
+        executable='lifecycle_manager',
+        name='lifecycle_manager_collision_monitor',
+        output='screen',
+        parameters=[{
+            'use_sim_time': use_sim_time,
+            'autostart': True,
+            'bond_timeout': 4.0,
+            'node_names': ['collision_monitor'],
+        }],
+    )
 
     return LaunchDescription([
         declare_use_sim_time_cmd,
@@ -204,4 +220,5 @@ def generate_launch_description():
         points_safety_filter,
         collision_monitor,
         lifecycle_manager,
+        lifecycle_manager_collision_monitor,
     ])
