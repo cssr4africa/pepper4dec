@@ -23,7 +23,7 @@ bt_navigator:
     robot_base_frame: base_footprint
     # FAST-LIO's own /Odometry now publishes real twist (not all-zero) --
     # see laserMapping.cpp's publish_odometry(). Frame_id is FAST-LIO's
-    # IMU-tilted "odom", not the gravity-leveled "odom_level" the rest of
+    # IMU-tilted "odom_lidar", not the gravity-leveled "odom" the rest of
     # this TF tree uses, but bt_navigator only reads this for velocity-based
     # BT conditions (is_stuck / distance_traveled), not pose lookups, so the
     # frame mismatch doesn't matter here.
@@ -149,13 +149,13 @@ local_costmap:
     ros__parameters:
       update_frequency: 15.0
       publish_frequency: 2.0
-      # odom: FAST-LIO's continuous odometry frame. transform_fusion
-      # (fast_lio_localization) owns map -> odom, and the lio bridge owns
-      # odom -> base_footprint, so odom is the correct rolling-window frame.
-      # (The gravity-leveled odom_level is NOT used here: bridge_level_frame is
-      # off so odom keeps a single parent under map. FAST-LIO's IMU keeps odom
-      # near gravity-aligned; the residual ~1.5deg tilt is absorbed by the
-      # height-band margin over the 3 m local window.)
+      # odom (the LEVELED frame), not raw odom_lidar. odom_lidar is backend-native: FAST-LIO leaves
+      # it at the IMU mount orientation (~90 deg off gravity here) while
+      # Point-LIO gravity-aligns it, so the SAME name means different geometry
+      # per backend and the height bands below would slice the cloud along the
+      # wrong axis. odom is gravity-aligned and floor-referenced on every
+      # backend (lio_map_odom_bridge, level_source=calibration), published as a
+      # child of odom here since transform_fusion owns map -> odom.
       global_frame: odom
       robot_base_frame: base_footprint
       use_sim_time: False
@@ -168,7 +168,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 4.0
-        inflation_radius: 0.40
+        inflation_radius: 0.30
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: True
@@ -177,10 +177,15 @@ local_costmap:
         # (people) clear reliably without leaving stale marks behind. The voxel
         # grid spans the obstacle band: origin_z .. origin_z + z_voxels*z_res.
         publish_voxel_map: True
-        origin_z: -0.20            # bottom of grid in odom_level (just above floor ~-0.30)
-        z_resolution: 0.10         # voxel height
-        z_voxels: 16               # 16 * 0.10 = 1.6 m -> covers -0.20 .. 1.40
-        max_obstacle_height: 1.40
+        # FLOOR-referenced now (global_frame is odom): plain heights
+        # above the ground. Old raw-odom values +0.30. z_voxels max is 16 --
+        # nav2's VoxelGrid packs a column into a 32-bit word.
+        origin_z: -0.30            # 0.30 m BELOW the floor: keeps the sensor
+                                   # origin (L2 ~0.25 m up, plus drift) inside
+                                   # the grid so VoxelLayer can raytrace-clear.
+        z_resolution: 0.125        # voxel height
+        z_voxels: 16               # 16 * 0.125 = 2.0 m -> covers -0.30 .. 1.70
+        max_obstacle_height: 1.70
         mark_threshold: 0          # marked voxels in a column to flag the 2D cell (0 = any)
         unknown_threshold: 15
         combination_method: 1
@@ -194,14 +199,13 @@ local_costmap:
           data_type: "PointCloud2"
           clearing: True
           marking: True
-          # Height band is in the odom_level (gravity-leveled) frame, whose
-          # origin sits at the sensor start pose -- the FLOOR is at z ~= -0.30 m
-          # there (measured by floor-plane fit). So "0.10 m above floor to 1.40 m
-          # above floor" maps to [-0.20, 1.40]. min_obstacle_height MUST stay
-          # above the floor or the floor is marked as an obstacle; keep it low
-          # enough (~0.10 m over floor) to still catch low objects/chair legs.
-          min_obstacle_height: -0.20
-          max_obstacle_height: 1.40
+          # Height band is in odom, which is FLOOR-referenced (z=0 IS
+          # the ground plane), so these read directly as height above the
+          # floor. min_obstacle_height MUST stay above the floor or the floor
+          # is marked as an obstacle; keep it low enough (0.10 m) to still
+          # catch low objects/chair legs.
+          min_obstacle_height: 0.10
+          max_obstacle_height: 1.70
           raytrace_max_range: 3.0
           # Skip the near field: the L2 is mounted low (~0.26 m up) and sees
           # Pepper's own body as a dense cluster ~0.3-0.6 m out. With min_range
@@ -219,8 +223,8 @@ local_costmap:
           data_type: "PointCloud2"
           clearing: True
           marking: True
-          min_obstacle_height: -0.20
-          max_obstacle_height: 1.40
+          min_obstacle_height: 0.10
+          max_obstacle_height: 1.70
           # D435i reliable depth ~0.3-3 m; below 0.3 m it is blind.
           raytrace_max_range: 3.0
           raytrace_min_range: 0.3
@@ -245,10 +249,10 @@ global_costmap:
         enabled: True
         # VoxelLayer for the same per-voxel 3D clearing as the local costmap.
         publish_voxel_map: True
-        origin_z: -0.20
-        z_resolution: 0.10
-        z_voxels: 16
-        max_obstacle_height: 1.40
+        origin_z: -0.30            # floor-referenced, see local costmap
+        z_resolution: 0.125
+        z_voxels: 16               # 16 * 0.125 = 2.0 m -> covers -0.30 .. 1.70
+        max_obstacle_height: 1.70
         mark_threshold: 0
         unknown_threshold: 15
         combination_method: 1
@@ -258,8 +262,8 @@ global_costmap:
           data_type: "PointCloud2"
           clearing: True
           marking: True
-          min_obstacle_height: -0.20
-          max_obstacle_height: 1.40
+          min_obstacle_height: 0.10
+          max_obstacle_height: 1.70
           raytrace_max_range: 3.0
           # Same as the local costmap: skip the L2 self-hits (Pepper's own body
           # ~0.3-0.6 m from the low lidar) so the robot doesn't mark itself.
@@ -272,7 +276,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 4.0
-        inflation_radius: 0.30
+        inflation_radius: 0.20
       always_send_full_costmap: True
 
 planner_server:
